@@ -1,0 +1,39 @@
+{
+  "name": "epos-device-integration",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local device bridge for the Epos POS clone: scanners, printers, cash drawer, scales, customer display, kitchen display and payment terminals.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "start:dev": "tsx watch src/main.ts",
+    "dev": "tsx watch src/main.ts",
+    "simulate": "tsx scripts/simulate.ts",
+    "lint": "oxlint src test scripts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.7.3",
+    "@nestjs/core": "^12.7.3",
+    "@nestjs/platform-express": "^12.7.3",
+    "@nestjs/platform-ws": "^12.7.3",
+    "@nestjs/websockets": "^12.7.3",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "serialport": "^13.0.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "oxlint": "^1.98.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
