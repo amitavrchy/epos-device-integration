@@ -31,6 +31,26 @@ describe('kitchen order board', () => {
     expect(events).toContain('kitchen.order.recalled');
   });
 
+  it('moves tickets or items between stations and summarises open items (F118)', () => {
+    const events: string[] = [];
+    const board = new KitchenOrderBoard((type) => events.push(type));
+    board.upsert({ id: 'm1', items: [{ id: 'a', name: 'Burger', quantity: 2, station: 'kitchen', modifiers: ['Cheese'] }, { id: 'b', name: 'Fries', quantity: 1, station: 'kitchen' }] });
+    board.upsert({ id: 'm2', items: [{ id: 'c', name: 'Burger', quantity: 1, station: 'kitchen', modifiers: ['Cheese'] }, { id: 'd', name: 'Burger', quantity: 1, station: 'kitchen' }] });
+    const moved = board.moveToStation('m1', 'Grill', ['a']);
+    expect(moved.stations.sort()).toEqual(['grill', 'kitchen']);
+    expect(moved.stationStatus.grill).toBe('new');
+    expect(board.list({ station: 'grill' })[0]!.items.map((i) => i.name)).toEqual(['Burger']);
+    expect(events).toContain('kitchen.order.moved');
+    expect(() => board.moveToStation('m1', '')).toThrow();
+    const sum = board.summary();
+    expect(sum[0]).toEqual({ name: 'Burger', modifiers: ['Cheese'], quantity: 3, orders: 2 });
+    expect(board.summary('grill')).toEqual([{ name: 'Burger', modifiers: ['Cheese'], quantity: 2, orders: 1 }]);
+    board.moveToStation('m2', 'bar');
+    expect(board.get('m2').stations).toEqual(['bar']);
+    board.setItemDone('m2', 'd', true);
+    expect(board.summary('bar')).toEqual([{ name: 'Burger', modifiers: ['Cheese'], quantity: 1, orders: 1 }]);
+  });
+
   it('computes elapsed timer seconds', () => {
     const board = new KitchenOrderBoard();
     const { order } = board.upsert({ id: 't', items: [{ name: 'X', quantity: 1 }] });
@@ -64,6 +84,8 @@ describe('payment service with mock adapter', () => {
     adapter.online = false;
     const q = await svc.sale('t1', { adapter: 'mock', offlineQueue: true }, { reference: 'off1', amount: 7, currency: 'USD', allowOffline: true });
     expect(q.status).toBe('queued-offline');
+    await expect(svc.sale('t1',{adapter:'mock'},{reference:'big',amount:20.01,allowOffline:true})).rejects.toThrow('limited')
+    expect((await svc.syncOffline('t2',{adapter:'mock'})).synced).toBe(0)
     expect(svc.queue.list('queued')).toHaveLength(1);
     await expect(svc.sale('t1', { adapter: 'mock' }, { reference: 'off2', amount: 7, currency: 'USD' })).rejects.toThrow();
     adapter.online = true;
@@ -86,3 +108,11 @@ describe('payment service with mock adapter', () => {
     expect(() => svc.getAdapter('t9', { adapter: 'some-processor' })).toThrow(/not registered/);
   });
 });
+
+it('limits offline payments to ten inclusive of retries',async()=>{
+ const {OfflinePaymentQueue}=await import('../src/payments/payment-service.js')
+ const queue=new OfflinePaymentQueue()
+ for(let n=0;n<10;n++)queue.add({reference:'r'+n,amount:20})
+ queue.add({reference:'r0',amount:20})
+ expect(()=>queue.add({reference:'extra',amount:1})).toThrow('queued')
+})

@@ -141,6 +141,16 @@ describe('device bridge API', () => {
     c.ws.close();
   });
 
+  it('simulates a card-present hold and one partial capture',async()=>{
+    const base='/api/payments/terminal-1'
+    const hold=await api('POST',base+'/hold',{order:'order-a',amount:5000,currency:'USD',cardPresent:true})
+    expect(hold.body.reference).toMatch(/^hold_/)
+    const payload={order:'order-a',amount:3500,reference:hold.body.reference}
+    const capture=await api('POST',base+'/capture',payload)
+    expect(capture.body.amount).toBe(35)
+    expect((await api('POST',base+'/capture',{...payload,amount:4500})).body.status).not.toBe('approved')
+  })
+
   it('handles card payments including offline queue', async () => {
     const ok = await api('POST', '/api/payments/terminal-1/sale', { reference: 'p1', amount: 12, currency: 'USD' });
     expect(ok.body.status).toBe('approved');

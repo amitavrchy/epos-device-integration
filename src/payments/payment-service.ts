@@ -4,8 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { DeviceError } from '../common/errors.js';
 import { PaymentTerminalError, type PaymentResult, type PaymentTerminalAdapter, type RefundRequest, type SaleRequest } from './payment-adapter.js';
 import { MockPaymentAdapter } from './mock-adapter.js';
+import { PROVIDER_PROFILES, ProviderTerminalAdapter } from './provider-adapters.js';
 
 export interface QueuedPayment {
+  deviceId?:string;
   queueId: string;
   request: SaleRequest;
   queuedAt: string;
@@ -33,10 +35,19 @@ export class OfflinePaymentQueue {
     fs.writeFileSync(this.filePath, JSON.stringify(this.items, null, 2));
   }
 
-  add(request: SaleRequest): QueuedPayment {
+  /**
+   * Store-and-forward (F055). Defaults follow the spec: at most 10 queued payments and 20 (local currency, major
+   * units) per payment. Merchants may lower or raise them per terminal (settings.offlineMaxCount /
+   * offlineMaxAmount); declined-on-sync risk is borne by the merchant.
+   */
+  add(request: SaleRequest, deviceId?: string, limits: { maxCount?: number; maxAmount?: number } = {}): QueuedPayment {
     const existing = this.items.find((i) => i.request.reference === request.reference);
     if (existing) return existing;
-    const q: QueuedPayment = { queueId: randomUUID(), request, queuedAt: new Date().toISOString(), attempts: 0, state: 'queued' };
+    const maxAmount = Number.isFinite(limits.maxAmount) && limits.maxAmount! > 0 ? limits.maxAmount! : 20;
+    const maxCount = Number.isInteger(limits.maxCount) && limits.maxCount! > 0 ? limits.maxCount! : 10;
+    if (!Number.isFinite(request.amount) || request.amount + (request.tip ?? 0) > maxAmount) throw new DeviceError('Offline payments limited to ' + maxAmount + ' per payment', 'OFFLINE_LIMIT', 409);
+    if (this.list('queued').length >= maxCount) throw new DeviceError('Sync the ' + maxCount + ' queued payments before taking another', 'OFFLINE_LIMIT', 409);
+    const q: QueuedPayment = {deviceId, queueId: randomUUID(), request, queuedAt: new Date().toISOString(), attempts: 0, state: 'queued' };
     this.items.push(q);
     this.persist();
     return q;
@@ -65,6 +76,9 @@ export class PaymentService {
   ) {
     this.queue = new OfflinePaymentQueue(queueFile);
     this.registerAdapter('mock', () => new MockPaymentAdapter());
+    // F052/F053: provider profiles. Inert unless settings.simulate is true (no vendor SDKs or credentials here).
+    this.registerAdapter('dejavoo', (st) => new ProviderTerminalAdapter(st, 'dejavoo'));
+    this.registerAdapter('provider', (st) => new ProviderTerminalAdapter(st));
   }
 
   /** Register a processor adapter factory (e.g. a real SDK wrapper) under a name used in device settings.adapter. */
@@ -73,6 +87,8 @@ export class PaymentService {
   }
 
   adapterNames(): string[] { return [...this.factories.keys()]; }
+
+  providers() { return PROVIDER_PROFILES; }
 
   getAdapter(deviceId: string, settings: Record<string, unknown> = {}): PaymentTerminalAdapter {
     let a = this.adapters.get(deviceId);
@@ -111,7 +127,7 @@ export class PaymentService {
     } catch (err) {
       if (err instanceof PaymentTerminalError && (err.code === 'OFFLINE' || err.code === 'TIMEOUT' || err.code === 'NOT_CONNECTED')) {
         if (req.allowOffline && settings.offlineQueue !== false) {
-          const q = this.queue.add(req);
+          const q = this.queue.add(req, deviceId, { maxCount: Number(settings.offlineMaxCount), maxAmount: Number(settings.offlineMaxAmount) });
           const now = new Date().toISOString();
           const res: PaymentResult = {
             id: q.queueId, reference: req.reference, type: 'sale', status: 'queued-offline', amount: req.amount, tip: req.tip,
@@ -159,6 +175,7 @@ export class PaymentService {
     let synced = 0;
     let failed = 0;
     for (const q of this.queue.list('queued')) {
+      if(q.deviceId&&q.deviceId!==deviceId)continue;
       q.attempts++;
       try {
         const res = await a.sale({ ...q.request, allowOffline: false });

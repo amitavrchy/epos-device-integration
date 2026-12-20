@@ -8,11 +8,12 @@ export type DeviceType =
   | 'customer-display'
   | 'pole-display'
   | 'kitchen-display'
-  | 'payment-terminal';
+  | 'payment-terminal'
+  | 'caller-id';
 
 export const DEVICE_TYPES: DeviceType[] = [
   'scanner', 'receipt-printer', 'kitchen-printer', 'label-printer', 'cash-drawer',
-  'scale', 'customer-display', 'pole-display', 'kitchen-display', 'payment-terminal',
+  'scale', 'customer-display', 'pole-display', 'kitchen-display', 'payment-terminal', 'caller-id',
 ];
 
 export type ConnectionKind = 'virtual' | 'tcp' | 'serial' | 'hid-keyboard' | 'camera' | 'browser' | 'printer-attached' | 'adapter';

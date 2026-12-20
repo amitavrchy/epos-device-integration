@@ -1,5 +1,7 @@
+import {randomUUID} from 'node:crypto';
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { BridgeService } from './bridge.service.js';
+import { CallerIdParser, normaliseNumber } from './callerid/caller-id.js';
 import type { BridgeConfig, DeviceConfig } from './devices/device.types.js';
 import type { ReceiptData } from './printers/receipt-layout.js';
 import type { KitchenTicket } from './printers/kitchen-ticket.js';
@@ -253,6 +255,15 @@ export class ApiController {
     return this.bridge.kitchen.setItemDone(id, itemId, body?.done ?? true);
   }
 
+  @Post('kitchen/orders/:id/move')
+  @HttpCode(200)
+  kitchenMove(@Param('id') id: string, @Body() body: { toStation: string; itemIds?: string[] }) {
+    return this.bridge.kitchen.moveToStation(id, body?.toStation, body?.itemIds);
+  }
+
+  @Get('kitchen/summary')
+  kitchenSummary(@Query('station') station?: string) { return this.bridge.kitchen.summary(station); }
+
   @Delete('kitchen/orders/:id')
   kitchenCancel(@Param('id') id: string) { return this.bridge.kitchen.cancel(id); }
 
@@ -260,8 +271,33 @@ export class ApiController {
   @Post('payments/:id/connect')
   payConnect(@Param('id') id: string) { const rt = this.m.get(id, 'payment-terminal'); return this.bridge.payments.connect(id, rt.config.settings); }
 
+  @Get('payments/providers')
+  payProviders() { return { adapters: this.bridge.payments.adapterNames(), providers: this.bridge.payments.providers() }; }
+
   @Get('payments/:id/status')
   payStatus(@Param('id') id: string) { const rt = this.m.get(id, 'payment-terminal'); return this.bridge.payments.status(id, rt.config.settings); }
+
+  private readonly holds=new Map<string,{terminal:string;amount:number;currency:string;captured?:number;order:string}>();
+  @Post('payments/:id/hold')
+  async holdCard(@Param('id') id:string,@Body() b:{order:string;amount:number;currency:string;cardPresent:boolean}){
+    const status=await this.payStatus(id);
+    if(status.adapter!=='mock'||!status.online||b.cardPresent!==true||!b.order||!Number.isSafeInteger(b.amount)||b.amount<=0)throw new DeviceError('Present a card on a connected simulator','INVALID_HOLD');
+    for(const [reference,h] of this.holds)if(h.order===b.order){
+      if(h.terminal!==id||h.amount!==b.amount||h.captured)throw new DeviceError('Card already held','DUPLICATE_HOLD');
+      return {reference,amount:h.amount}
+    }
+    const reference='hold_'+randomUUID();
+    this.holds.set(reference,{terminal:id,order:b.order,amount:b.amount,currency:b.currency});
+    return {reference,amount:b.amount};
+  }
+
+  @Post('payments/:id/capture')
+  captureCard(@Param('id') id:string,@Body() b:{reference:string;amount:number;order:string}){
+    const h=this.holds.get(b.reference);
+    if(!h||h.order!==b.order||h.terminal!==id||!Number.isSafeInteger(b.amount)||b.amount<=0||b.amount>h.amount||(h.captured&&h.captured!==b.amount))throw new DeviceError('Invalid hold or capture amount','INVALID_HOLD');
+    h.captured=b.amount;
+    return {id:b.reference,processorTransactionId:b.reference,status:'approved',amount:b.amount/100,currency:h.currency,cardLast4:'4242'};
+  }
 
   @Post('payments/:id/sale')
   paySale(@Param('id') id: string, @Body() body: SaleRequest) { const rt = this.m.get(id, 'payment-terminal'); return this.bridge.payments.sale(id, rt.config.settings, body); }
@@ -294,7 +330,27 @@ export class ApiController {
   @Get('payments/transactions/:paymentId')
   payResult(@Param('paymentId') paymentId: string) { return this.bridge.payments.getResult(paymentId); }
 
+  // ----- caller ID (F181) -----
+  @Get('caller-id/calls')
+  calls(@Query('limit') limit?: string) { return this.m.recentCalls(limit ? Number(limit) : 20); }
+
   // ----- simulators -----
+  /** Simulate an incoming call: either {number, name} or the raw text a caller ID unit prints ({raw}). */
+  @Post('simulators/caller-id')
+  simCall(@Body() body: { number?: string; name?: string; raw?: string; deviceId?: string }) {
+    if (body?.raw) {
+      const parser = new CallerIdParser();
+      const calls = [...parser.feed(String(body.raw) + '\n')];
+      const tail = parser.flush();
+      if (tail) calls.push(tail);
+      if (!calls.length) throw new DeviceError('no caller ID block found in raw text', 'INVALID_CALL');
+      return calls.map((c) => this.m.recordCall(c, 'simulator', body.deviceId));
+    }
+    if (body?.number === undefined) throw new DeviceError('number or raw is required', 'INVALID_CALL');
+    const parsed = normaliseNumber(String(body.number));
+    return [this.m.recordCall(body.name ? { ...parsed, name: String(body.name).slice(0, 60) } : parsed, 'simulator', body.deviceId)];
+  }
+
   @Post('simulators/scan')
   simScan(@Body() body: { code: string; deviceId?: string }) {
     if (!body?.code) throw new DeviceError('code is required', 'INVALID_SCAN');

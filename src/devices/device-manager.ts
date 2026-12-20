@@ -17,6 +17,7 @@ import { createScaleProtocol, type ScaleProtocol, type WeightReading } from '../
 import { PoleDisplayEncoder, type PoleProtocol } from '../display/pole-display.js';
 import { CustomerScreenStore, type CustomerScreenState } from '../display/customer-screen.js';
 import { PaymentService } from '../payments/payment-service.js';
+import { CallerIdParser, type CallEvent } from '../callerid/caller-id.js';
 import { parseBarcode, defaultEmbeddedRules, type EmbeddedRule, type ParsedBarcode } from '../scanners/barcode.js';
 import { sleep } from '../transport/transport.js';
 
@@ -167,6 +168,10 @@ export class DeviceManager {
         rt.lastWeight = reading;
         this.bus.publish('scale.reading', reading, rt.config.id);
       }
+    } else if (rt.config.type === 'caller-id') {
+      let parser = this.callerParsers.get(rt.config.id);
+      if (!parser) { parser = new CallerIdParser(); this.callerParsers.set(rt.config.id, parser); }
+      for (const call of parser.feed(chunk.toString('latin1'))) this.recordCall(call, 'serial', rt.config.id);
     } else if (rt.config.type === 'scanner') {
       const prev = this.serialScanBuffers.get(rt.config.id) ?? '';
       const buf = prev + chunk.toString('latin1');
@@ -268,6 +273,25 @@ export class DeviceManager {
       rt.lastError = (err as Error).message;
       throw new DeviceError('write to ' + rt.config.id + ' failed: ' + rt.lastError, 'WRITE_FAILED', 502);
     }
+  }
+
+  // ---------- caller ID (F181) ----------
+  private readonly callerParsers = new Map<string, CallerIdParser>();
+  private readonly callEvents: CallEvent[] = [];
+  private callSeq = 0;
+
+  recordCall(call: Omit<CallEvent, 'id' | 'at' | 'deviceId' | 'source'>, source: CallEvent['source'], deviceId?: string): CallEvent {
+    const device = deviceId ? this.devices.get(deviceId) : [...this.devices.values()].find((d) => d.config.type === 'caller-id');
+    const evt: CallEvent = { id: ++this.callSeq, deviceId: device?.config.id ?? deviceId, at: new Date().toISOString(), source, ...call };
+    this.callEvents.push(evt);
+    if (this.callEvents.length > 100) this.callEvents.shift();
+    this.bus.publish('call.incoming', evt, evt.deviceId);
+    this.log.info('incoming call', { status: evt.status, source });
+    return evt;
+  }
+
+  recentCalls(limit = 20): CallEvent[] {
+    return this.callEvents.slice(-Math.max(1, Math.min(100, limit))).reverse();
   }
 
   // ---------- scanners ----------
@@ -476,10 +500,10 @@ export class DeviceManager {
   /** Mirror cart totals to every enabled pole display. */
   async mirrorToPoles(state: CustomerScreenState): Promise<void> {
     for (const rt of this.devices.values()) {
-      if (rt.config.type !== 'pole-display' || !rt.config.enabled) continue;
+      if (rt.config.type !== 'pole-display' || !rt.config.enabled || (state.poleId!==undefined && rt.config.id!==state.poleId)) continue;
       const cols = Number(rt.config.settings.columns ?? 20);
-      let l1 = String(rt.config.settings.idleMessage ?? 'Welcome');
-      let l2 = '';
+      let l1 = String(state.businessName??rt.config.settings.idleMessage ?? 'Welcome');
+      let l2 = state.operator??'';
       if (state.mode !== 'idle') {
         const last = state.items[state.items.length - 1];
         l1 = last ? PoleDisplayEncoder.justify(last.quantity + 'x ' + last.name, (last.total ?? 0).toFixed(2), cols) : 'Items: ' + state.items.length;

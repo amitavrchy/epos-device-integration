@@ -10,6 +10,8 @@ export interface CustomerCartItem {
 
 export interface CustomerScreenState {
   mode: CustomerScreenMode;
+  poleId?:string|null;
+  operator?:string;
   businessName?: string;
   idleMessage?: string;
   currency?: string;

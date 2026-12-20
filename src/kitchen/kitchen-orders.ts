@@ -179,6 +179,42 @@ export class KitchenOrderBoard {
     return o;
   }
 
+  /** Move a whole ticket, or some of its items, to another station's display (F118). */
+  moveToStation(id: string, toStation: string, itemIds?: string[]): KitchenOrder {
+    const o = this.get(id);
+    const target = String(toStation ?? '').trim().toLowerCase();
+    if (!target) throw new DeviceError('toStation is required', 'INVALID_STATION');
+    const moving = itemIds?.length ? o.items.filter((i) => itemIds.includes(i.id)) : o.items;
+    if (!moving.length) throw new DeviceError('no matching items to move', 'NOT_FOUND', 404);
+    const from = [...new Set(moving.map((i) => i.station ?? 'kitchen'))];
+    for (const it of moving) it.station = target;
+    const stations = [...new Set(o.items.map((i) => i.station ?? 'kitchen'))];
+    const now = new Date().toISOString();
+    o.stations = stations;
+    o.stationStatus = Object.fromEntries(stations.map((s) => [s, s === target && !from.includes(target) ? 'new' : (o.stationStatus[s] ?? 'new')]));
+    o.updatedAt = now;
+    o.changes.push({ at: now, type: 'moved', detail: moving.length + ' item(s) ' + from.join(',') + ' -> ' + target });
+    this.onChange('kitchen.order.moved', o, { from, to: target });
+    return o;
+  }
+
+  /** Item totals across open tickets (summary view): what still has to be made, per item and modifiers. */
+  summary(station?: string): Array<{ name: string; modifiers: string[]; quantity: number; orders: number }> {
+    const acc = new Map<string, { name: string; modifiers: string[]; quantity: number; orders: Set<string> }>();
+    for (const o of this.list({ station })) {
+      for (const it of o.items) {
+        if (it.done || it.voided) continue;
+        const mods = [...(it.modifiers ?? [])].sort();
+        const key = it.name + '|' + mods.join(',');
+        const row = acc.get(key) ?? { name: it.name, modifiers: mods, quantity: 0, orders: new Set<string>() };
+        row.quantity += it.quantity;
+        row.orders.add(o.id);
+        acc.set(key, row);
+      }
+    }
+    return [...acc.values()].map((r) => ({ name: r.name, modifiers: r.modifiers, quantity: r.quantity, orders: r.orders.size })).sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name));
+  }
+
   cancel(id: string): KitchenOrder {
     return this.setStatus(id, 'cancelled');
   }
